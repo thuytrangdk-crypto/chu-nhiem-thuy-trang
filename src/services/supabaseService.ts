@@ -406,9 +406,16 @@ export const supabaseService = {
           table: TABLE_NAME,
           filter: `id=eq.${RECORD_ID}`,
         },
-        (payload: any) => {
-          const remoteData = payload?.new?.data;
-          if (!remoteData) return;
+        async (payload: any) => {
+          let remoteData = payload?.new?.data;
+          if (!remoteData) {
+            // Large rows (>~1MB) arrive without their data in Realtime:
+            // fetch the latest state instead of ignoring the change.
+            if (payload?.new?.id && payload.new.id !== RECORD_ID) return;
+            const { state } = await this.loadState();
+            if (!state) return;
+            remoteData = state;
+          }
 
           // CRITICAL: Ignore updates broadcast by our own tab/session!
           // This stops race conditions, infinite loops, and reverting newly edited data.

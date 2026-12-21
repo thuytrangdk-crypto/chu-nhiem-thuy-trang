@@ -162,6 +162,7 @@ export default function App() {
   // Initial Supabase connection check and sync
   useEffect(() => {
     let unsubscribe: (() => void) | undefined;
+    let applyRemoteUpdate: ((updatedRemote: AppState) => void) | undefined;
     let cancelled = false;
     let isReady = false;
     let isChecking = false;
@@ -250,7 +251,7 @@ export default function App() {
         }
 
         // Subscribe to real-time changes from other tabs or devices
-        unsubscribe = supabaseService.subscribe((updatedRemote) => {
+        applyRemoteUpdate = (updatedRemote: AppState) => {
           if (updatedRemote && Array.isArray(updatedRemote.students)) {
             const remoteTs = updatedRemote._syncMeta?.timestamp || 0;
             const currentTs = latestStateRef.current._syncMeta?.timestamp || 0;
@@ -284,13 +285,28 @@ export default function App() {
               }));
             }
           }
-        });
+        };
+        unsubscribe = supabaseService.subscribe(applyRemoteUpdate);
       }
     };
 
+    // When the app comes back to the screen (phones pause live updates in the
+    // background), fetch the latest cloud data once.
+    let lastRefreshAt = 0;
+    const refreshFromCloud = async () => {
+      if (!applyRemoteUpdate || Date.now() - lastRefreshAt < 5000) return;
+      lastRefreshAt = Date.now();
+      const { state: remote } = await supabaseService.loadState();
+      if (remote && !cancelled && applyRemoteUpdate) applyRemoteUpdate(remote);
+    };
+
     const retryNow = () => {
-      if (isReady || cancelled) return;
+      if (cancelled) return;
       if (document.visibilityState === 'hidden') return;
+      if (isReady) {
+        refreshFromCloud();
+        return;
+      }
       retryDelay = 3000;
       initSupabase();
     };
