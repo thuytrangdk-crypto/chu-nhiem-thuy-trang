@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import {
   BookOpen,
   Search,
@@ -80,7 +80,7 @@ export const AcademicsView: React.FC<AcademicsViewProps> = ({
       .reverse();
   }, [state.academicGrades, className]);
 
-  const [selectedMonth, setSelectedMonth] = useState<string>(() => {
+  const [selectedMonth, setSelectedMonthRaw] = useState<string>(() => {
     // If state.academicGrades has data for currentMonth, use it
     const hasCurrent = (state.academicGrades || []).some((g) => g.month === currentMonth);
     if (hasCurrent) return currentMonth;
@@ -89,10 +89,20 @@ export const AcademicsView: React.FC<AcademicsViewProps> = ({
     return recorded[0] || currentMonth;
   });
 
-  // Auto-sync selectedMonth if current selected has no data but other recorded months exist
+  // Once the teacher picks a month herself (arrows, month box, pills...), keep it,
+  // even if that month has no grades yet: this is how a NEW monthly grade sheet is started.
+  const userPickedMonthRef = useRef(false);
+  const setSelectedMonth = (month: string) => {
+    userPickedMonthRef.current = true;
+    setSelectedMonthRaw(month);
+  };
+
+  // Auto-select the latest recorded month only while the teacher has not picked one
+  // (e.g. right after cloud data arrives)
   React.useEffect(() => {
+    if (userPickedMonthRef.current) return;
     if (recordedMonths.length > 0 && !recordedMonths.includes(selectedMonth)) {
-      setSelectedMonth(recordedMonths[0]);
+      setSelectedMonthRaw(recordedMonths[0]);
       setEditGradesBuffer({});
       setHasUnsavedChanges(false);
     }
