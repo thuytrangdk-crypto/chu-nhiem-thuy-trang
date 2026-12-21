@@ -162,10 +162,30 @@ export default function App() {
   // Initial Supabase connection check and sync
   useEffect(() => {
     let unsubscribe: (() => void) | undefined;
+    let cancelled = false;
+    let isReady = false;
+    let isChecking = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryDelay = 3000;
+
+    // Retry automatically when the first check fails (slow Wi-Fi, laptop waking
+    // from sleep, network blip...) instead of staying "Chưa kết nối" forever.
+    const scheduleRetry = () => {
+      if (cancelled || isReady) return;
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => {
+        initSupabase();
+      }, retryDelay);
+      retryDelay = Math.min(retryDelay * 2, 30000);
+    };
 
     const initSupabase = async () => {
+      if (cancelled || isReady || isChecking) return;
+      isChecking = true;
       const { isConnected, isTableReady, error } =
         await supabaseService.checkConnection();
+      isChecking = false;
+      if (cancelled) return;
 
       setSyncStatus((prev) => ({
         ...prev,
@@ -173,6 +193,13 @@ export default function App() {
         isTableReady,
         errorMessage: error || null,
       }));
+
+      if (!isTableReady) {
+        scheduleRetry();
+        return;
+      }
+      isReady = true;
+      if (retryTimer) clearTimeout(retryTimer);
 
       if (isTableReady) {
         // Load remote data
@@ -261,9 +288,25 @@ export default function App() {
       }
     };
 
+    const retryNow = () => {
+      if (isReady || cancelled) return;
+      if (document.visibilityState === 'hidden') return;
+      retryDelay = 3000;
+      initSupabase();
+    };
+
+    window.addEventListener('online', retryNow);
+    window.addEventListener('focus', retryNow);
+    document.addEventListener('visibilitychange', retryNow);
+
     initSupabase();
 
     return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      window.removeEventListener('online', retryNow);
+      window.removeEventListener('focus', retryNow);
+      document.removeEventListener('visibilitychange', retryNow);
       if (unsubscribe) unsubscribe();
     };
   }, []);

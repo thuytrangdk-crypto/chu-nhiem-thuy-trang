@@ -37,9 +37,19 @@ export const supabaseService = {
         .from(TABLE_NAME)
         .select('id')
         .eq('id', RECORD_ID)
+        .abortSignal(AbortSignal.timeout(15000))
         .maybeSingle();
 
       if (error) {
+        // Network failure (offline, timeout, blocked) is NOT a missing table
+        const msg = `${error.message || ''} ${(error as any).details || ''}`;
+        if (!error.code && /fetch|network|abort|timeout|timed out|load failed/i.test(msg)) {
+          return {
+            isConnected: false,
+            isTableReady: false,
+            error: 'Không thể kết nối đến máy chủ Supabase (mạng chậm hoặc bị chặn). Đang tự thử lại...',
+          };
+        }
         // Table doesn't exist or RLS policy issue
         return {
           isConnected: true,
