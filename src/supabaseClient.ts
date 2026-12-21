@@ -9,7 +9,63 @@ const SUPABASE_ANON_KEY =
 // The app does not use Supabase Auth (teacher/student login is handled by the app),
 // so turn off auth session storage: this also removes the browser lock that can
 // make every request hang forever (e.g. when the app is open in several tabs).
+// ---------------------------------------------------------------------------
+// Fallback route through our own Vercel site (/sb/* -> Supabase, see vercel.json)
+// Some networks / antivirus / extensions block *.supabase.co while the app's own
+// site still loads. When a direct request fails with a network error, retry it
+// through /sb on the same site and keep using that route afterwards.
+// ---------------------------------------------------------------------------
+const PROXY_FLAG_KEY = 'scn_supabase_via_proxy';
+const PROXY_PREFIX = '/sb';
+
+const canUseProxy = (() => {
+  try {
+    const h = window.location.hostname;
+    return !!h && h !== 'localhost' && h !== '127.0.0.1' && window.location.protocol === 'https:';
+  } catch {
+    return false;
+  }
+})();
+
+let useProxy = (() => {
+  try {
+    return canUseProxy && localStorage.getItem(PROXY_FLAG_KEY) === '1';
+  } catch {
+    return false;
+  }
+})();
+
+const toProxyUrl = (url: string) =>
+  window.location.origin + PROXY_PREFIX + url.slice(SUPABASE_URL.length);
+
+const smartFetch: typeof fetch = async (input, init) => {
+  const url =
+    typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+  const isSupabase = url.startsWith(SUPABASE_URL);
+
+  if (isSupabase && useProxy) {
+    return fetch(toProxyUrl(url), init);
+  }
+
+  try {
+    return await fetch(input, init);
+  } catch (err) {
+    if (!isSupabase || !canUseProxy || useProxy) throw err;
+    // Direct route blocked: switch to the proxy route for this and later requests
+    useProxy = true;
+    try {
+      localStorage.setItem(PROXY_FLAG_KEY, '1');
+    } catch {}
+    console.warn('Supabase direct connection failed, switching to /sb proxy route.', err);
+    const { signal, ...rest } = init || {};
+    return fetch(toProxyUrl(url), signal && signal.aborted ? rest : init);
+  }
+};
+
+export const isUsingSupabaseProxy = () => useProxy;
+
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+  global: { fetch: smartFetch },
   auth: {
     persistSession: false,
     autoRefreshToken: false,
