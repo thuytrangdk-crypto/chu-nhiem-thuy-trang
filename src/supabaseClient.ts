@@ -6,7 +6,16 @@ const SUPABASE_ANON_KEY =
   import.meta.env.VITE_SUPABASE_ANON_KEY ||
   'sb_publishable_2BcotajR597WKnTP9G0wrg_N8oBj1PM';
 
-export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+// The app does not use Supabase Auth (teacher/student login is handled by the app),
+// so turn off auth session storage: this also removes the browser lock that can
+// make every request hang forever (e.g. when the app is open in several tabs).
+export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+  auth: {
+    persistSession: false,
+    autoRefreshToken: false,
+    detectSessionInUrl: false,
+  },
+});
 
 export const SUPABASE_CONFIG = {
   url: SUPABASE_URL,

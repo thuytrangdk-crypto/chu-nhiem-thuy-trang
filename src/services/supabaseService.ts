@@ -32,6 +32,23 @@ export function getVerifiedSessionRole(): 'teacher' | 'student' | null {
 export const supabaseService = {
   // Test connection and table existence
   async checkConnection(): Promise<{ isConnected: boolean; isTableReady: boolean; error?: string }> {
+    // Never let the check hang: give up after 20s and report it
+    const timeout = new Promise<{ isConnected: boolean; isTableReady: boolean; error?: string }>(
+      (resolve) =>
+        setTimeout(
+          () =>
+            resolve({
+              isConnected: false,
+              isTableReady: false,
+              error: 'Quá thời gian chờ máy chủ Supabase phản hồi (20 giây). Đang tự thử lại...',
+            }),
+          20000
+        )
+    );
+    return Promise.race([this._checkConnectionOnce(), timeout]);
+  },
+
+  async _checkConnectionOnce(): Promise<{ isConnected: boolean; isTableReady: boolean; error?: string }> {
     try {
       const { data, error } = await supabase
         .from(TABLE_NAME)

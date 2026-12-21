@@ -101,13 +101,22 @@ export const SupabaseModal: React.FC<SupabaseModalProps> = ({
                 <p className="font-bold text-xs sm:text-sm">
                   {syncStatus.isTableReady
                     ? 'Đang kết nối & Đồng bộ trực tiếp với Supabase'
-                    : 'Cần khởi tạo bảng dữ liệu trên Supabase'}
+                    : syncStatus.isConnected
+                    ? 'Cần khởi tạo bảng dữ liệu trên Supabase'
+                    : 'Trình duyệt này chưa kết nối được tới Supabase'}
                 </p>
                 <p className="text-[11px] opacity-80 mt-0.5">
                   {syncStatus.isTableReady
                     ? `Lần đồng bộ gần nhất: ${syncStatus.lastSyncedAt || 'Vừa xong'}`
-                    : 'Vui lòng chạy đoạn mã SQL bên dưới trong SQL Editor của Supabase để hoàn tất thiết lập.'}
+                    : syncStatus.isConnected
+                    ? 'Vui lòng chạy đoạn mã SQL bên dưới trong SQL Editor của Supabase để hoàn tất thiết lập.'
+                    : 'Dữ liệu trên đám mây vẫn an toàn. Hãy kiểm tra mạng, tắt tiện ích chặn quảng cáo/VPN cho trang này, rồi bấm "Kiểm tra lại".'}
                 </p>
+                {!syncStatus.isTableReady && (
+                  <p className="text-[11px] mt-1 font-mono break-all">
+                    Chi tiết lỗi: {syncStatus.errorMessage || 'Đang chờ máy chủ phản hồi...'}
+                  </p>
+                )}
               </div>
             </div>
 
