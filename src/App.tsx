@@ -33,6 +33,8 @@ import { SupabaseModal } from './components/SupabaseModal';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
 import {
   supabaseService,
+  rememberSyncedState,
+  addMissingRecords,
   SyncStatus,
   CLIENT_SESSION_ID,
   getVerifiedSessionRole,
@@ -211,13 +213,15 @@ export default function App() {
 
           // If local state has newer edits made before remote arrived, upload local state!
           if (localTs > remoteTs) {
-            await supabaseService.saveState(latestStateRef.current);
+            const upRes = await supabaseService.saveState(latestStateRef.current);
+            if (upRes.success) applyCloudAdditionsRef.current(upRes);
             setSyncStatus((prev) => ({
               ...prev,
               lastSyncedAt: new Date().toLocaleTimeString('vi-VN'),
             }));
           } else {
             // Apply remote state safely preserving populated seating chart
+            rememberSyncedState(remoteState);
             setState((prev) => {
               const safeSeatingChart =
                 remoteState.seatingChart &&
@@ -257,6 +261,7 @@ export default function App() {
             const currentTs = latestStateRef.current._syncMeta?.timestamp || 0;
 
             if (remoteTs > currentTs) {
+              rememberSyncedState(updatedRemote);
               setState((prev) => {
                 const safeSeatingChart =
                   updatedRemote.seatingChart &&
@@ -345,6 +350,7 @@ export default function App() {
   const handleSyncNow = async () => {
     setSyncStatus((prev) => ({ ...prev, isSyncing: true }));
     const res = await supabaseService.saveState(state);
+    if (res.success) applyCloudAdditions(res);
     setSyncStatus((prev) => ({
       ...prev,
       isSyncing: false,
@@ -361,6 +367,7 @@ export default function App() {
   const handlePullRemote = async () => {
     const res = await supabaseService.loadState();
     if (res.state && res.state.students) {
+      rememberSyncedState(res.state);
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(res.state));
       } catch (e) {}
@@ -378,6 +385,22 @@ export default function App() {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3200);
   };
+
+  // When a save had to keep records added on another device, show them here too
+  const applyCloudAdditions = (res: { mergedState?: AppState; addedFromCloud?: number }) => {
+    if (!res.mergedState) return;
+    const incoming = res.mergedState;
+    setState((prev) => {
+      const next = addMissingRecords(prev, incoming);
+      latestStateRef.current = next;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch (e) {}
+      return next;
+    });
+  };
+  const applyCloudAdditionsRef = useRef(applyCloudAdditions);
+  applyCloudAdditionsRef.current = applyCloudAdditions;
 
   // Unified state mutator that guarantees instant localStorage save and immediate Supabase synchronization
   const updateAppState = (
@@ -415,6 +438,7 @@ export default function App() {
         if (isSessionTeacher) {
           supabaseService.saveState(nextState).then((res) => {
             if (res.success) {
+              applyCloudAdditions(res);
               setSyncStatus((s) => ({
                 ...s,
                 isConnected: true,

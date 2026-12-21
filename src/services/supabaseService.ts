@@ -29,6 +29,102 @@ export function getVerifiedSessionRole(): 'teacher' | 'student' | null {
   return null;
 }
 
+
+// ---------------------------------------------------------------------------
+// Safe merge so a device holding OLD data can never wipe newer data saved by
+// another device (e.g. a phone that was not refreshed removing a new month of
+// grades entered on the laptop).
+// Every list is merged by record id against the last cloud version this device
+// has seen ("base"):
+//  - records only in the cloud and NOT in base -> added on another device: kept
+//  - records in base but no longer local       -> deleted here: stay deleted
+//  - records in both                           -> this device's version wins
+// ---------------------------------------------------------------------------
+const MERGE_FIELDS = [
+  'students',
+  'attendance',
+  'discipline',
+  'notes',
+  'boardNotices',
+  'academicGrades',
+  'academicAnnouncements',
+  'academicBackups',
+] as const;
+
+let syncedBaseIds: Record<string, Set<string>> | null = null;
+let syncedBaseTimestamp = 0;
+
+// Record key: its id, or for records without id (e.g. honor announcements)
+// class + school year + month
+const keyOf = (item: any): string | null => {
+  if (!item || typeof item !== 'object') return null;
+  if (item.id != null) return String(item.id);
+  if (item.month) return `${item.className || ''}|${item.schoolYear || ''}|${item.month}`;
+  return null;
+};
+
+const idsOf = (arr: unknown): Set<string> => {
+  const set = new Set<string>();
+  if (Array.isArray(arr)) {
+    arr.forEach((item: any) => {
+      const k = keyOf(item);
+      if (k) set.add(k);
+    });
+  }
+  return set;
+};
+
+/** Call whenever this device adopts a cloud version (load/apply/save). */
+export function rememberSyncedState(state: AppState | null | undefined) {
+  if (!state) return;
+  const base: Record<string, Set<string>> = {};
+  MERGE_FIELDS.forEach((f) => {
+    base[f] = idsOf((state as any)[f]);
+  });
+  syncedBaseIds = base;
+  syncedBaseTimestamp = state._syncMeta?.timestamp || 0;
+}
+
+/** Records that exist in the cloud but were added on another device. */
+function mergeRemoteAdditions(local: AppState, remote: AppState): { merged: AppState; added: number } {
+  const merged: any = { ...local };
+  let added = 0;
+  MERGE_FIELDS.forEach((f) => {
+    const remoteArr = (remote as any)[f];
+    if (!Array.isArray(remoteArr)) return;
+    const localArr: any[] = Array.isArray((local as any)[f]) ? (local as any)[f] : [];
+    const localIds = idsOf(localArr);
+    const baseIds = syncedBaseIds?.[f];
+    const extra = remoteArr.filter((item: any) => {
+      const id = keyOf(item);
+      if (!id) return false;
+      return !localIds.has(id) && !(baseIds && baseIds.has(id));
+    });
+    if (extra.length > 0) {
+      merged[f] = [...localArr, ...extra];
+      added += extra.length;
+    }
+  });
+  return { merged: merged as AppState, added };
+}
+
+/** Adds to `current` any record of `incoming` it does not have yet. */
+export function addMissingRecords(current: AppState, incoming: AppState): AppState {
+  const next: any = { ...current };
+  MERGE_FIELDS.forEach((f) => {
+    const inc = (incoming as any)[f];
+    if (!Array.isArray(inc)) return;
+    const cur: any[] = Array.isArray((current as any)[f]) ? (current as any)[f] : [];
+    const ids = idsOf(cur);
+    const extra = inc.filter((item: any) => {
+      const k = keyOf(item);
+      return !!k && !ids.has(k);
+    });
+    if (extra.length > 0) next[f] = [...cur, ...extra];
+  });
+  return next as AppState;
+}
+
 export const supabaseService = {
   // Test connection and table existence
   async checkConnection(): Promise<{ isConnected: boolean; isTableReady: boolean; error?: string }> {
@@ -127,7 +223,9 @@ export const supabaseService = {
   },
 
   // Save state to Supabase - strictly rejects student sessions, guarantees fast direct upsert
-  async saveState(state: AppState): Promise<{ success: boolean; error?: string }> {
+  async saveState(
+    state: AppState
+  ): Promise<{ success: boolean; error?: string; mergedState?: AppState; addedFromCloud?: number }> {
     const currentRole = getVerifiedSessionRole();
     if (currentRole === 'student') {
       console.warn('Blocked unauthorized write attempt from student session to Supabase.');
@@ -138,9 +236,40 @@ export const supabaseService = {
     }
 
     try {
+      // Before overwriting the cloud, check whether another device saved in the
+      // meantime; if so, keep the records it added instead of wiping them.
+      let stateToSave = state;
+      let addedFromCloud = 0;
+      const { data: metaRow, error: metaError } = await supabase
+        .from(TABLE_NAME)
+        .select('meta:data->_syncMeta')
+        .eq('id', RECORD_ID)
+        .maybeSingle();
+      if (metaError) {
+        return { success: false, error: metaError.message };
+      }
+      const remoteMeta = (metaRow as any)?.meta as AppState['_syncMeta'] | undefined;
+      const remoteTs = remoteMeta?.timestamp || 0;
+      if (remoteTs && remoteTs !== syncedBaseTimestamp && remoteMeta?.clientId !== CLIENT_SESSION_ID) {
+        const { data: fullRow, error: fullError } = await supabase
+          .from(TABLE_NAME)
+          .select('data')
+          .eq('id', RECORD_ID)
+          .maybeSingle();
+        if (fullError) {
+          return { success: false, error: fullError.message };
+        }
+        const remoteState = (fullRow as any)?.data as AppState | undefined;
+        if (remoteState) {
+          const res = mergeRemoteAdditions(state, remoteState);
+          stateToSave = res.merged;
+          addedFromCloud = res.added;
+        }
+      }
+
       // Attach sync metadata to identify writer and avoid echo loops
       const payloadWithMeta = {
-        ...state,
+        ...stateToSave,
         _syncMeta: {
           clientId: CLIENT_SESSION_ID,
           timestamp: Date.now(),
@@ -160,7 +289,10 @@ export const supabaseService = {
         return { success: false, error: error.message };
       }
 
-      return { success: true };
+      rememberSyncedState(payloadWithMeta as AppState);
+      return addedFromCloud > 0
+        ? { success: true, mergedState: payloadWithMeta as AppState, addedFromCloud }
+        : { success: true };
     } catch (err: any) {
       return { success: false, error: err.message };
     }
