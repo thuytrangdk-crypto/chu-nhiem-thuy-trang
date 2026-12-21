@@ -37,7 +37,12 @@ import {
   formatFileSize,
 } from '../utils/helpers';
 import { getTop5AcademicHonors } from '../utils/academicHelpers';
-import { deduplicateDisciplineRecords, getSemesterBasePoints } from '../utils/semesterHelpers';
+import {
+  calculateSemesterEmulation,
+  deduplicateDisciplineRecords,
+  getSemesterBasePoints,
+  resolveDisciplinePeriod,
+} from '../utils/semesterHelpers';
 import {
   getYouTubeEmbedUrl,
   getGoogleDriveVideoEmbed,
@@ -158,12 +163,23 @@ export const BoardView: React.FC<BoardViewProps> = ({
   const bottomStudents = useMemo(() => {
     const baseScore = getSemesterBasePoints(state.config);
     const dedupedDiscipline = deduplicateDisciplineRecords(state.discipline);
+    // Semester that contains the selected month (same rule as the student profile)
+    const period = resolveDisciplinePeriod(`${selectedMonth}-15`, state.config);
     const scores = state.students.map((student) => {
       const monthDiscipline = dedupedDiscipline.filter(
         (d) => d.studentId === student.id && d.date.startsWith(selectedMonth)
       );
 
+      // Monthly ranking (who lost the most points THIS month)
       const summary = calculateStudentPoints(monthDiscipline, baseScore);
+      // Real remaining points for the whole semester, identical to the profile card
+      const semester = calculateSemesterEmulation(
+        state.discipline,
+        state.config,
+        period.schoolYear,
+        period.semester,
+        student.id
+      );
 
       return {
         id: student.id,
@@ -171,6 +187,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
         avatar: student.avatar,
         points: summary.remainingPoints,
         totalMinus: summary.totalMinus,
+        semesterPoints: semester.remainingPoints,
+        semesterLabel: period.semester === 'HK2' ? 'HK II' : 'HK I',
       };
     });
 
@@ -1006,7 +1024,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
             {/* Cần cố gắng hơn */}
             <div className="bg-rose-50/40 rounded-2xl p-5 border border-rose-100">
               <h4 className="text-xs font-black text-rose-800 uppercase tracking-wider mb-4 flex items-center gap-2">
-                <ArrowDown className="w-4 h-4 text-rose-600" /> Cần Cố Gắng Hơn (Điểm thi đua còn lại thấp)
+                <ArrowDown className="w-4 h-4 text-rose-600" /> Cần Cố Gắng Hơn (Bị trừ điểm nhiều trong tháng)
               </h4>
 
               {bottomStudents.length === 0 ? (
@@ -1032,12 +1050,15 @@ export const BoardView: React.FC<BoardViewProps> = ({
                       </span>
                       <div className="flex items-center gap-2">
                         {s.totalMinus > 0 && (
-                          <span className="text-[11px] font-bold text-rose-500 hidden sm:inline">
-                            -{s.totalMinus}đ vi phạm
+                          <span className="text-[11px] font-bold text-rose-500 whitespace-nowrap">
+                            T{Number(selectedMonth.split('-')[1])}: -{s.totalMinus}đ
                           </span>
                         )}
-                        <span className="text-xs font-black text-rose-600 bg-rose-50 px-2.5 py-1 rounded-md border border-rose-200">
-                          Còn {s.points}đ
+                        <span
+                          className="text-xs font-black text-rose-600 bg-rose-50 px-2.5 py-1 rounded-md border border-rose-200 whitespace-nowrap"
+                          title={`Điểm thi đua còn lại cả ${s.semesterLabel}`}
+                        >
+                          Còn {s.semesterPoints}đ ({s.semesterLabel})
                         </span>
                       </div>
                     </li>
